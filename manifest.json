@@ -3,9 +3,32 @@
   "short_name": "רגע לנשום",
   "lang": "he",
   "dir": "rtl",
-  "start_url": ".",
+  "start_url": "./",
   "display": "standalone",
   "background_color": "#eef2f0",
   "theme_color": "#3f7a6c",
-  "description": "תזכורות נשימה מודעת עם צליל עוגן קבוע ותזמון גמיש."
+  "description": "תזכורות נשימה מודעת עם צליל עוגן קבוע ותזמון גמיש.",
+  "id": "/",
+  "scope": "./",
+  "orientation": "portrait",
+  "icons": [
+    {
+      "src": "icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
 }

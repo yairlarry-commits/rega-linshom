@@ -1,0 +1,76 @@
+name: Deploy web app and notification server
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      WRANGLER: npx --yes wrangler@4.171.1
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check Cloudflare keys
+        id: keys
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            echo "::notice::Cloudflare keys are not set yet, skipping the web deploy."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/setup-node@v4
+        if: steps.keys.outputs.ready == 'true'
+        with:
+          node-version: 22
+
+      - name: Collect web files
+        if: steps.keys.outputs.ready == 'true'
+        run: |
+          mkdir -p web-dist
+          cp -r web/* web-dist/
+          cp index.html chime.mp3 manifest.json web-dist/
+
+      - name: Make sure the account has a workers.dev address
+        if: steps.keys.outputs.ready == 'true'
+        run: |
+          API="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/subdomain"
+          current=$(curl -s -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "$API" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const j=JSON.parse(s);console.log((j.result&&j.result.subdomain)||"")}catch{console.log("")}})')
+          if [ -n "$current" ]; then echo "workers.dev address: $current"; exit 0; fi
+          for name in rega-linshom "rega-linshom-$RANDOM" "rega-$RANDOM$RANDOM"; do
+            res=$(curl -s -X PUT -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" -H "Content-Type: application/json" --data "{\"subdomain\":\"$name\"}" "$API")
+            if echo "$res" | grep -q '"success":true'; then echo "Created workers.dev address: $name"; exit 0; fi
+            echo "$res"
+          done
+          echo "::warning::Could not create a workers.dev address; open Workers & Pages once in the Cloudflare dashboard."
+
+      - name: Deploy
+        if: steps.keys.outputs.ready == 'true'
+        run: $WRANGLER deploy
+
+      - name: Create the push key once
+        if: steps.keys.outputs.ready == 'true'
+        run: |
+          if $WRANGLER secret list --format json | grep -q VAPID_PRIVATE_JWK; then
+            echo "Push key already set"
+          else
+            node -e '
+              (async () => {
+                const k = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+                const j = await crypto.subtle.exportKey("jwk", k.privateKey);
+                process.stdout.write(JSON.stringify({ kty: j.kty, crv: j.crv, x: j.x, y: j.y, d: j.d }));
+              })()' | $WRANGLER secret put VAPID_PRIVATE_JWK
+            echo "Push key created"
+          fi
+
+      - name: Show the address
+        if: steps.keys.outputs.ready == 'true'
+        run: |
+          sub=$(curl -s -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/subdomain" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{console.log(JSON.parse(s).result.subdomain)}catch{console.log("")}})')
+          url="https://rega-linshom.$sub.workers.dev"
+          echo "::notice title=App address::$url"
+          sleep 5
+          curl -s "$url/api/health" || true

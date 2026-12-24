@@ -5,6 +5,11 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#3f7a6c">
 <link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="רגע לנשום">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
 <title>רגע לנשום</title>
 <meta name="claude:viewport-fit-sides" content="cover">
 <meta name="description" content="תזכורות נשימה מודעת עם צליל עוגן קבוע ותזמון גמיש.">
@@ -94,6 +99,11 @@ input[type=range]{accent-color:var(--accent);width:140px;max-width:40vw}
 .clickable{cursor:pointer}
 .clickable:hover{background:var(--accent-soft)}
 .update{display:block;text-align:center;background:var(--accent);color:var(--bg);text-decoration:none;border-radius:12px;padding:12px 14px;font-weight:600}
+.install{position:relative;background:var(--surface);border:1px solid var(--accent);border-radius:14px;padding:14px 16px 14px 40px;display:flex;flex-direction:column;gap:6px}
+.install ol{margin:0;padding-inline-start:20px;display:flex;flex-direction:column;gap:4px}
+.install .x{position:absolute;top:8px;left:8px}
+.share-ico{display:inline-block;border:1.5px solid currentColor;border-radius:3px;width:.9em;height:.9em;vertical-align:-1px;position:relative;margin:0 2px}
+.share-ico::after{content:"↑";position:absolute;top:-.55em;left:50%;transform:translateX(-50%);font-size:.85em;line-height:1;background:var(--surface);padding:0 1px}
 .note{font-size:.86rem;color:var(--muted);margin:0}
 .vol{display:flex;align-items:center;gap:8px;font-variant-numeric:tabular-nums}
 
@@ -123,6 +133,15 @@ input[type=range]{accent-color:var(--accent);width:140px;max-width:40vw}
 
 <div class="wrap" id="home">
   <a class="update" id="updateBar" hidden href="https://github.com/yairlarry-commits/rega-linshom/releases/download/latest/rega-linshom.apk">יש גרסה חדשה של האפליקציה · לחץ להורדה</a>
+  <div class="install" id="installCard" hidden>
+    <b>כדי לקבל תזכורות באייפון גם כשהאפליקציה סגורה:</b>
+    <ol>
+      <li>לחץ על כפתור השיתוף <span class="share-ico" aria-hidden="true"></span> בתחתית Safari</li>
+      <li>בחר <b>הוסף למסך הבית</b></li>
+      <li>פתח את <b>רגע לנשום</b> מהמסך הבית והפעל <b>התראות ברקע</b></li>
+    </ol>
+    <button class="x" id="installClose" aria-label="סגור">✕</button>
+  </div>
   <header>
     <h1>רגע לנשום</h1>
     <p>נשימה טובה.</p>
@@ -192,6 +211,10 @@ input[type=range]{accent-color:var(--accent);width:140px;max-width:40vw}
       <div class="row" id="healthRow" hidden>
         <div>בדיקת תקינות<small id="healthText">בודק…</small></div>
         <button class="chip" id="fixBattery" hidden>תקן</button>
+      </div>
+      <div class="row" id="testRow" hidden>
+        <div>בדיקת התראה<small id="testText">שולח התראה לטלפון עכשיו</small></div>
+        <button class="chip" id="testPush">שלח</button>
       </div>
     </div>
     <p class="note" id="bgNote">עם התראות ברקע פעילות, התזכורות מגיעות גם כשהאפליקציה סגורה. כשהאפליקציה סגורה, עוצמת הצליל נקבעת לפי עוצמת ההתראות של המכשיר.</p>
@@ -304,18 +327,65 @@ async function nativeSync(){if(!LN)return;
   }finally{syncing=false;render();if(syncAgain){syncAgain=false;nativeSync()}}
 }
 const nativeActive=()=>!!(LN&&S.on&&S.notif);
-function schedule(){nextAt=S.on?nextDue(new Date()):null;render();nativeSync()}
-function fire(){if(!nativeActive())playReminder();
+function schedule(){nextAt=S.on?nextDue(new Date()):null;render();nativeSync();if(typeof webSync==="function")webSync()}
+function fire(){if(!nativeActive()&&!(typeof webPushActive==="function"&&webPushActive()))playReminder();
   nextAt=nextDue(new Date(Date.now()+1000));render()}
 function loop(){if(S.on&&nextAt&&Date.now()>=nextAt.getTime())fire()}
 tick=setInterval(loop,5000);
 async function keepAwake(){try{if(S.on&&"wakeLock"in navigator&&document.visibilityState==="visible")wake=await navigator.wakeLock.request("screen")}catch(e){}}
 document.addEventListener("visibilitychange",()=>{if(document.visibilityState==="visible"){loop();keepAwake();nativeSync()}});
 
+/* ---------- Web push (iPhone and browsers, via the notification server) ---------- */
+const isIOS=/iPhone|iPad|iPod/.test(navigator.userAgent)||(navigator.platform==="MacIntel"&&navigator.maxTouchPoints>1);
+const standalone=(window.matchMedia&&matchMedia("(display-mode: standalone)").matches)||navigator.standalone===true;
+const SERVER=!LN&&/\.workers\.dev$/.test(location.hostname);
+const PUSH_OK=SERVER&&"serviceWorker"in navigator&&"PushManager"in window&&"Notification"in window;
+let webState="",webTimer=null;
+if(SERVER&&"serviceWorker"in navigator){navigator.serviceWorker.register("sw.js").catch(()=>{})}
+function b64ToU8(s){const b=atob(s.replace(/-/g,"+").replace(/_/g,"/")+"===".slice((s.length+3)%4));return Uint8Array.from(b,c=>c.charCodeAt(0))}
+async function webSubscribe(){
+  const reg=await navigator.serviceWorker.ready;
+  let sub=await reg.pushManager.getSubscription();
+  if(!sub){const k=await fetch("/api/vapid").then(r=>r.json());
+    sub=await reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:b64ToU8(k.publicKey)})}
+  return sub}
+function webSync(){if(!PUSH_OK)return;clearTimeout(webTimer);webTimer=setTimeout(doWebSync,500)}
+async function doWebSync(){
+  try{
+    const reg=await navigator.serviceWorker.ready;const sub=await reg.pushManager.getSubscription();
+    if(!sub){if(S.notif){S.notif=false;try{localStorage.setItem("rega-linshom",JSON.stringify(S))}catch(e){}}webState="";render();return}
+    const body={subscription:sub.toJSON()};let url="/api/unsubscribe";
+    if(S.on&&S.notif&&Notification.permission==="granted"){url="/api/subscribe";
+      body.tz=Intl.DateTimeFormat().resolvedOptions().timeZone;body.minutes=todayTimes()}
+    const r=await fetch(url,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(body)});
+    webState=r.ok?(url==="/api/subscribe"?"ok":""):"error";
+  }catch(e){webState="error"}
+  render()}
+async function webEnableNotif(){
+  if(isIOS&&!standalone){showInstall(true);return false}
+  if(!PUSH_OK){
+    if(!("Notification"in window))return false;
+    const p=Notification.permission==="granted"?"granted":await Notification.requestPermission();return p==="granted"}
+  const p=await Notification.requestPermission();if(p!=="granted")return false;
+  try{await webSubscribe();return true}catch(e){toast("ההרשמה להתראות נכשלה. נסה שוב");return false}}
+const webPushActive=()=>PUSH_OK&&S.on&&S.notif&&webState==="ok";
+function showInstall(force){
+  if(!SERVER||!isIOS||standalone)return;
+  if(!force&&lsGet("rega-install-closed"))return;
+  $("installCard").hidden=false;if(force)$("installCard").scrollIntoView({behavior:"smooth",block:"center"})}
+$("installClose").onclick=()=>{$("installCard").hidden=true;lsSet("rega-install-closed","1")};
+$("testPush").onclick=async()=>{
+  try{const reg=await navigator.serviceWorker.ready;const sub=await reg.pushManager.getSubscription();
+    const r=await fetch("/api/test",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({subscription:sub.toJSON()})}).then(r=>r.json());
+    toast(r.ok?"נשלחה התראת בדיקה":"השליחה נכשלה. כבה והפעל מחדש את התראות ברקע")}catch(e){toast("השליחה נכשלה")}};
+document.addEventListener("visibilitychange",()=>{if(document.visibilityState==="visible")webSync()});
 /* ---------- Share ---------- */
 const SHARE_URL="https://github.com/yairlarry-commits/rega-linshom/releases/download/latest/rega-linshom.apk";
 const SHARE_TEXT="רגע לנשום – תזכורות לנשימה מודעת, נשימה אחת בכל צליל. להורדת האפליקציה לאנדרואיד:";
 async function shareApp(){
+  if(SERVER){const t="רגע לנשום – תזכורות לנשימה מודעת, נשימה אחת בכל צליל. לאייפון ולאנדרואיד:",u=location.origin+"/";
+    try{if(navigator.share){await navigator.share({title:"רגע לנשום",text:t,url:u});return}}catch(e){if(e&&e.name==="AbortError")return}
+    try{await navigator.clipboard.writeText(t+"\n"+u);toast("הקישור הועתק. אפשר להדביק אותו בוואטסאפ")}catch(e){toast(u)}return}
   const C=window.Capacitor,SP=C&&C.isNativePlatform&&C.isNativePlatform()&&C.Plugins&&C.Plugins.Share;
   try{
     if(SP){await SP.share({title:"רגע לנשום",text:SHARE_TEXT,url:SHARE_URL,dialogTitle:"שלח לחבר"});return}
@@ -372,7 +442,13 @@ function render(){
     fl.appendChild(r);r.querySelector("input").onchange=e=>{if(e.target.value){S.fixed[i]=e.target.value;save()}};
     r.querySelector(".x").onclick=()=>{S.fixed.splice(i,1);save()}});
   $("volume").value=S.volume;$("volText").textContent=S.volume+"%";
-  $("notif").checked=S.notif;$("notifText").textContent=!S.notif?"התראות כבויות":(typeof scheduledUntil!=="undefined"&&scheduledUntil&&S.on?"התראות פעילות · מתוזמנות עד "+["א׳","ב׳","ג׳","ד׳","ה׳","ו׳","ש׳"].map(d=>"יום "+d)[scheduledUntil.getDay()]+" "+String(scheduledUntil.getDate()).padStart(2,"0")+"/"+String(scheduledUntil.getMonth()+1).padStart(2,"0"):"התראות פעילות");
+  $("notif").checked=S.notif;setTimeout(()=>{try{renderWeb()}catch(e){}},0);$("notifText").textContent=!S.notif?"התראות כבויות":(typeof scheduledUntil!=="undefined"&&scheduledUntil&&S.on?"התראות פעילות · מתוזמנות עד "+["א׳","ב׳","ג׳","ד׳","ה׳","ו׳","ש׳"].map(d=>"יום "+d)[scheduledUntil.getDay()]+" "+String(scheduledUntil.getDate()).padStart(2,"0")+"/"+String(scheduledUntil.getMonth()+1).padStart(2,"0"):"התראות פעילות");
+}
+function renderWeb(){
+  if(LN)return;
+  if(S.notif&&PUSH_OK){$("notifText").textContent=!S.on?"התראות פעילות · הפעל את התזכורות למעלה":webState==="ok"?"פעילות · מגיעות גם כשהאפליקציה סגורה":webState==="error"?"אין חיבור לשרת. נסה שוב":"מתחבר…"}
+  $("testRow").hidden=!(PUSH_OK&&S.notif&&webState==="ok");
+  if(SERVER)$("bgNote").textContent=isIOS?"התזכורות נשלחות מהשרת גם כשהאפליקציה סגורה. באייפון ההתראה משמיעה את צליל ההתראות של הטלפון.":"התזכורות נשלחות מהשרת גם כשהאפליקציה סגורה.";
 }
 $("toggle").onclick=()=>{S.on=!S.on;if(S.on){ac();keepAwake()}else if(wake){try{wake.release()}catch(e){}wake=null}save()};
 document.querySelectorAll(".mode").forEach(b=>b.onclick=()=>{S.mode=b.dataset.mode;save()});
@@ -386,7 +462,7 @@ $("notif").onchange=async e=>{if(!e.target.checked){S.notif=false;return save()}
   let ok=false;
   try{if(LN){let p=await LN.checkPermissions();if(p.display!=="granted")p=await LN.requestPermissions();ok=p.display==="granted";
       try{if(LN.checkExactNotificationSetting){const x=await LN.checkExactNotificationSetting();if(x.exact_alarm!=="granted")await LN.changeExactNotificationSetting()}}catch(_){}}
-    else if("Notification"in window){const p=Notification.permission==="granted"?"granted":await Notification.requestPermission();ok=p==="granted"}}catch(err){}
+    else{ok=await webEnableNotif();if(!ok&&isIOS&&!standalone&&SERVER){e.target.checked=false;return}}}catch(err){}
   if(!ok){e.target.checked=false;S.notif=false;toast("לא התקבל אישור להתראות. אפשר לאשר בהגדרות המכשיר ולנסות שוב")}
   else{S.notif=true;toast(S.on?"התראות ברקע הופעלו":"התראות ברקע הופעלו. הפעל את התזכורות למעלה")}save()};
 /* First launch: ask for notifications, then for running in the background */
@@ -402,6 +478,7 @@ async function firstRunPermissions(){
   try{if(RS){const st=await RS.status();const n=+(lsGet("rega-battery-asked")||0);
     if(!st.batteryUnrestricted&&n<3){lsSet("rega-battery-asked",String(n+1));await RS.openBatterySettings()}}}catch(e){}
 }
+showInstall(false);
 nativeSetup().then(firstRunPermissions).then(schedule).then(()=>setTimeout(healthCheck,800));
 $("fixBattery").onclick=async()=>{try{if(RS)await RS.openBatterySettings()}catch(e){}};
 document.addEventListener("visibilitychange",()=>{if(document.visibilityState==="visible")setTimeout(healthCheck,1200)});
