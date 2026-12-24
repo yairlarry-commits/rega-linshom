@@ -68,22 +68,28 @@ export function cleanMinutes(list) {
 }
 
 /* ---------- VAPID ---------- */
+export async function newVapidJwk() {
+  const k = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+  const j = await crypto.subtle.exportKey("jwk", k.privateKey);
+  return JSON.stringify({ kty: j.kty, crv: j.crv, x: j.x, y: j.y, d: j.d });
+}
 let vapidCache = null;
-export async function vapidKeys(env) {
-  if (vapidCache) return vapidCache;
-  if (!env.VAPID_PRIVATE_JWK) throw new Error("VAPID key missing");
-  const jwk = JSON.parse(env.VAPID_PRIVATE_JWK);
+// jwkText: the private key as JSON (from the VAPID_PRIVATE_JWK secret, or created and kept by the Store).
+export async function vapidKeys(jwkText) {
+  if (vapidCache && vapidCache.src === jwkText) return vapidCache;
+  if (!jwkText) throw new Error("VAPID key missing");
+  const jwk = JSON.parse(jwkText);
   const key = await crypto.subtle.importKey("jwk", { ...jwk, key_ops: ["sign"], ext: true },
     { name: "ECDSA", namedCurve: "P-256" }, false, ["sign"]);
   const pub = new Uint8Array(65);
   pub[0] = 4;
   pub.set(fromB64url(jwk.x), 1);
   pub.set(fromB64url(jwk.y), 33);
-  vapidCache = { key, publicKey: b64url(pub) };
+  vapidCache = { key, publicKey: b64url(pub), src: jwkText };
   return vapidCache;
 }
-export async function vapidJwt(env, audience, nowSec, subject) {
-  const { key } = await vapidKeys(env);
+export async function vapidJwt(jwkText, audience, nowSec, subject) {
+  const { key } = await vapidKeys(jwkText);
   const header = b64url(enc.encode(JSON.stringify({ typ: "JWT", alg: "ES256" })));
   const payload = b64url(enc.encode(JSON.stringify({ aud: audience, exp: nowSec + 12 * 3600, sub: subject })));
   const data = `${header}.${payload}`;
@@ -103,6 +109,23 @@ export class Store extends DurableObject {
     this.sql.exec(`CREATE INDEX IF NOT EXISTS idx_tz_minute ON sub_minutes(tz, minute)`);
     this.sql.exec(`CREATE INDEX IF NOT EXISTS idx_minutes_id ON sub_minutes(id)`);
     this.jwts = new Map();
+    this.jwkText = null;
+  }
+
+  // The push key: the VAPID_PRIVATE_JWK secret if set, otherwise one created once and kept here.
+  async jwk() {
+    if (this.jwkText) return this.jwkText;
+    if (this.env.VAPID_PRIVATE_JWK) return (this.jwkText = this.env.VAPID_PRIVATE_JWK);
+    let stored = await this.ctx.storage.get("vapid_jwk");
+    if (!stored) {
+      stored = await newVapidJwk();
+      await this.ctx.storage.put("vapid_jwk", stored);
+    }
+    return (this.jwkText = stored);
+  }
+
+  async publicKey() {
+    return (await vapidKeys(await this.jwk())).publicKey;
   }
 
   async upsert(endpoint, tz, minutes) {
@@ -146,13 +169,13 @@ export class Store extends DurableObject {
     const hit = this.jwts.get(audience);
     if (hit && hit.exp > nowSec + 600) return hit.token;
     const subject = this.env.VAPID_SUBJECT || "https://github.com/yairlarry-commits/rega-linshom";
-    const token = await vapidJwt(this.env, audience, nowSec, subject);
+    const token = await vapidJwt(await this.jwk(), audience, nowSec, subject);
     this.jwts.set(audience, { token, exp: nowSec + 12 * 3600 });
     return token;
   }
 
   async sendOne(endpoint) {
-    const { publicKey } = await vapidKeys(this.env);
+    const { publicKey } = await vapidKeys(await this.jwk());
     const audience = new URL(endpoint).origin;
     const jwt = await this.jwtFor(audience);
     const res = await fetch(endpoint, {
@@ -228,8 +251,7 @@ export default {
 
     try {
       if (url.pathname === "/api/vapid" && request.method === "GET") {
-        const { publicKey } = await vapidKeys(env);
-        return json({ publicKey });
+        return json({ publicKey: await store(env).publicKey() });
       }
       if (url.pathname === "/api/health" && request.method === "GET") {
         return json({ ok: true, ...(await store(env).stats()) });

@@ -51,21 +51,6 @@ jobs:
         if: steps.keys.outputs.ready == 'true'
         run: $WRANGLER deploy
 
-      - name: Create the push key once
-        if: steps.keys.outputs.ready == 'true'
-        run: |
-          if $WRANGLER secret list --format json | grep -q VAPID_PRIVATE_JWK; then
-            echo "Push key already set"
-          else
-            node -e '
-              (async () => {
-                const k = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
-                const j = await crypto.subtle.exportKey("jwk", k.privateKey);
-                process.stdout.write(JSON.stringify({ kty: j.kty, crv: j.crv, x: j.x, y: j.y, d: j.d }));
-              })()' | $WRANGLER secret put VAPID_PRIVATE_JWK
-            echo "Push key created"
-          fi
-
       - name: Show the address
         if: steps.keys.outputs.ready == 'true'
         run: |

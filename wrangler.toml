@@ -4,6 +4,10 @@ main = "server/worker.js"
 compatibility_date = "2025-11-01"
 workers_dev = true
 
+# Collect the web app files before each deploy (also used by Cloudflare's own GitHub builds).
+[build]
+command = "rm -rf web-dist && mkdir -p web-dist && cp -r web/* web-dist/ && cp index.html chime.mp3 manifest.json web-dist/"
+
 [assets]
 directory = "./web-dist"
 binding = "ASSETS"
